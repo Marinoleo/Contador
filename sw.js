@@ -1,6 +1,6 @@
 // Guarda la página completa para usarla sin internet.
 // VERSION y ARCHIVOS los escribe `npm run version-sw`; no hace falta tocarlos a mano.
-const VERSION = 'b09ab3e6c3a0';
+const VERSION = '0796649e6548';
 const ARCHIVOS = [
   './',
   'css/estilos.css',
@@ -12,6 +12,7 @@ const ARCHIVOS = [
   'index.html',
   'js/almacen.js',
   'js/app.js',
+  'js/comandantes.js',
   'js/estadisticas.js',
   'js/juego.js',
   'js/sync.js',
