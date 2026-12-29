@@ -1,5 +1,5 @@
 import { h, plural } from './util.js';
-import { almacen, sync, nav, alSincronizar } from './ui.js';
+import { almacen, sync, nav, alSincronizar, avisar } from './ui.js';
 import { vistaPartida } from './vista-partida.js';
 import { vistaJugar, vistaTerminar } from './vista-jugar.js';
 import { vistaEstadisticas } from './vista-estadisticas.js';
@@ -22,9 +22,10 @@ function pintarFranja() {
   const total = almacen.pendientes();
   const e = sync.estado;
   franja.textContent = !c.url ? 'Modo local'
+    : e.scriptViejo && !e.error && !e.sincronizando ? 'Falta actualizar el script de la planilla' + (total ? ` · ${plural(total, 'dato pendiente', 'datos pendientes')}` : '')
     : (total ? (p ? `${plural(p, 'partida pendiente', 'partidas pendientes')} de subir` : `${plural(total, 'cambio pendiente', 'cambios pendientes')} de subir`) : 'Todo sincronizado')
       + (e.sincronizando ? ' · subiendo…' : e.error ? ' · con problemas' : '');
-  franja.classList.toggle('pendiente', !!c.url && (total > 0 || !!e.error));
+  franja.classList.toggle('pendiente', !!c.url && (total > 0 || !!e.error || e.scriptViejo));
 }
 
 nav.ir = (vista) => {
@@ -40,6 +41,7 @@ nav.ir = (vista) => {
   scrollTo(0, 0);
 };
 
+almacen.migrarComandantes();
 alSincronizar(pintarFranja);
 nav.ir('jugar');
 
@@ -49,4 +51,13 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 setInterval(() => { if (almacen.pendientes() && document.visibilityState === 'visible') intentar(); }, 60000);
 intentar();
 
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator) {
+  const habia = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').then((r) => {
+    // Una app instalada puede quedar abierta días: se busca versión nueva al abrir y al volver a ella.
+    const buscar = () => { if (document.visibilityState === 'visible') r.update().catch(() => {}); };
+    buscar();
+    document.addEventListener('visibilitychange', buscar);
+  }).catch(() => {});
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (habia) avisar('Hay una versión nueva. Cerrá y volvé a abrir la app para usarla.'); });
+}

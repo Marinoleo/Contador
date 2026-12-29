@@ -5,11 +5,14 @@
 // - Reintentar es seguro: el servidor ignora los ids de partida que ya tiene.
 
 export const LOTE = 40;
+export const ESQUEMA = 2; // versión del script que entiende comandantes y detalle por turno
+const NUEVAS = ['comandantes', 'detalles'];
 
 export const MENSAJES = {
   red: 'No pude conectarme. Si tenés internet, revisá que la dirección termine en /exec y que la implementación permita el acceso a «Cualquier persona».',
   clave: 'La clave del grupo no es correcta.',
   sin_clave: 'El script todavía no tiene la clave: falta la propiedad CLAVE_GRUPO (mínimo 8 caracteres).',
+  viejo: 'El script de la planilla es de una versión anterior: no puede guardar el tiempo y el daño por turno ni el catálogo de comandantes. Las partidas se guardan igual, y lo demás queda en este teléfono hasta que se actualice el script (README, «Actualizar a una versión nueva»). No se pierde nada, pero no borres los datos de la página.',
   ocupado: 'La planilla está ocupada. Se reintenta solo.',
   respuesta: 'La dirección respondió algo inesperado. Revisá que sea la del Apps Script y que termine en /exec.',
   vacia: 'La planilla volvió sin datos que antes tenía. Por las dudas no borré nada de este teléfono. Si la vaciaste sin querer, usá «Volver a subir todo».',
@@ -26,7 +29,7 @@ export function urlValida(url) {
 
 export function crearSync({ almacen, fetch: pedir, alCambiar = () => {}, espera = 45000 }) {
   let enCurso = null;
-  const estado = { sincronizando: false, error: '', mensaje: '', ultima: null, rechazadas: [] };
+  const estado = { sincronizando: false, error: '', mensaje: '', ultima: null, rechazadas: [], scriptViejo: false };
 
   async function llamar(cuerpo, url) {
     const corte = new AbortController();
@@ -58,27 +61,34 @@ export function crearSync({ almacen, fetch: pedir, alCambiar = () => {}, espera 
       const cola = almacen.cola();
       const datos = almacen.datos();
       const enviados = {};
-      const tomar = (k, max = Infinity) => datos[k].filter((x) => {
+      const tomar = (k, max = Infinity, listo = () => true) => datos[k].filter((x) => {
         const id = `${k}:${x.id}`;
-        if (!(id in cola) || intentadas.has(id + cola[id]) || max <= 0) return false;
+        if (!(id in cola) || intentadas.has(id + cola[id]) || max <= 0 || !listo(x)) return false;
         max--;
         enviados[id] = cola[id];
         intentadas.add(id + cola[id]);
         return true;
       });
-      const cuerpo = { accion: 'sincronizar', version: 1, clave, jugadores: tomar('jugadores'), mazos: tomar('mazos'), partidas: tomar('partidas', LOTE) };
+      const cuerpo = { accion: 'sincronizar', version: ESQUEMA, clave, jugadores: tomar('jugadores'), mazos: tomar('mazos'), comandantes: tomar('comandantes'), partidas: tomar('partidas', LOTE) };
+      // Un detalle solo viaja con su partida o después de ella.
+      cuerpo.detalles = tomar('detalles', LOTE, (x) => !(`partidas:${x.id}` in cola) || `partidas:${x.id}` in enviados);
       const r = await llamar(cuerpo, url);
       // Si mientras tanto cambiaron la planilla de destino, esta respuesta ya no sirve.
       if (almacen.config().url !== url) return { error: 'red' };
       if (!r || !r.ok) return { error: MENSAJES[r?.error] ? r.error : 'respuesta', detalle: r?.mensaje };
+      // El script anterior contesta «ok» pero ignora lo que no conoce: eso sigue pendiente.
+      const viejo = !(r.esquema >= ESQUEMA);
+      if (viejo) for (const k of Object.keys(enviados)) if (NUEVAS.includes(k.split(':')[0])) delete enviados[k];
+      estado.scriptViejo = viejo;
       for (const x of r.rechazadas || []) {
         rechazadas.push(x);
         delete enviados[`${x.tipo}:${x.id}`];
       }
       almacen.confirmar(enviados);
       if (!almacen.aplicarServidor(r)) return { error: 'vacia' };
+      almacen.migrarComandantes(); // mazos que llegaron de un teléfono con la página anterior
       const c = almacen.cola();
-      if (!Object.keys(c).some((k) => !intentadas.has(k + c[k]))) return { rechazadas };
+      if (!Object.keys(c).some((k) => !intentadas.has(k + c[k]) && !(viejo && NUEVAS.includes(k.split(':')[0])))) return { rechazadas };
     }
   }
 

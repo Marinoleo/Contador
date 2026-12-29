@@ -6,6 +6,8 @@
 // - Referencia esperada = promedio de 1/cantidad de jugadores de esas mismas partidas.
 // - Muestra chica = menos de MUESTRA_MINIMA partidas.
 // - Una racha de victorias se corta al perder o empatar.
+// - Tiempo y daño salen del detalle por turno. Las partidas sin detalle (anteriores a esa
+//   función, o en las que no se fueron pasando los turnos) quedan afuera de esos promedios.
 
 export const MUESTRA_MINIMA = 10;
 
@@ -154,4 +156,79 @@ export function resumen(ps) {
     formas: [...formas].map(([forma, cantidad]) => ({ forma, cantidad, proporcion: cantidad / victorias }))
       .sort((a, b) => b.cantidad - a.cantidad),
   };
+}
+
+// ---------- Tiempo y daño (partidas con detalle por turno) ----------
+
+export const conDetalle = (ps, detalles) => {
+  const m = new Map(detalles.map((d) => [d.id, d]));
+  return ps.filter((p) => m.has(p.id)).map((p) => ({ p, d: m.get(p.id) }));
+};
+
+// Una fila por participante de cada partida con detalle.
+export function medir(ps, detalles) {
+  return conDetalle(ps, detalles).flatMap(({ p, d }) => p.participantes.filter((x) => d.ids.includes(x.jugadorId)).map((x) => {
+    const yo = d.ids.indexOf(x.jugadorId);
+    const f = { p, x, turnos: 0, seg: 0, dano: 0, comandante: 0, propia: 0 };
+    for (const [, quien, seg, propia, golpes] of d.t) {
+      if (quien === yo) { f.turnos++; f.seg += seg; f.propia += propia; }
+      for (const [de, a, dano, cmd] of golpes) if (de === yo && a !== yo) { f.dano += dano; f.comandante += cmd; }
+    }
+    return f;
+  }));
+}
+
+export function agruparMedidas(filas, clave) {
+  const m = new Map();
+  for (const f of filas) {
+    const k = clave(f.x);
+    if (!k) continue;
+    const g = m.get(k) || { clave: k, partidas: 0, turnos: 0, seg: 0, dano: 0, comandante: 0, propia: 0 };
+    g.partidas++;
+    for (const c of ['turnos', 'seg', 'dano', 'comandante', 'propia']) g[c] += f[c];
+    m.set(k, g);
+  }
+  return [...m.values()].map((g) => ({
+    ...g,
+    segPorTurno: g.turnos ? g.seg / g.turnos : null,
+    danoPorPartida: g.dano / g.partidas,
+    danoPorTurno: g.turnos ? g.dano / g.turnos : null,
+    propiaPorPartida: g.propia / g.partidas,
+    muestraChica: g.partidas < MUESTRA_MINIMA,
+  }));
+}
+
+export const porTiempo = (a, b) => (b.segPorTurno ?? -1) - (a.segPorTurno ?? -1);
+export const porDano = (a, b) => a.muestraChica - b.muestraChica || b.danoPorPartida - a.danoPorPartida || b.partidas - a.partidas;
+
+// Cuántas partidas duraron cada cantidad de turnos, sin saltear las cantidades intermedias.
+export function distribucionTurnos(ps) {
+  const ts = ps.map((p) => p.turnos).filter((x) => x > 0);
+  if (!ts.length) return [];
+  const min = Math.min(...ts);
+  return Array.from({ length: Math.min(200, Math.max(...ts) - min + 1) }, (_, i) => ({ turnos: min + i, partidas: ts.filter((x) => x === min + i).length }));
+}
+
+// Daño de toda la mesa, acumulado hasta el final de cada turno: [turno 1, turno 2, …].
+export function curvaPartida(d) {
+  const total = [];
+  for (const [turno, , , , golpes] of d.t) {
+    while (total.length < turno) total.push(0);
+    for (const [de, a, dano] of golpes) if (de !== a) total[turno - 1] += dano;
+  }
+  let acum = 0;
+  return total.map((x) => (acum += x));
+}
+
+// Promedio: a cada turno se le suma el daño medio de las partidas que llegaron a ese turno.
+export function curvaPromedio(ps, detalles) {
+  const curvas = conDetalle(ps, detalles).map(({ d }) => curvaPartida(d));
+  const r = [];
+  let acumulado = 0;
+  for (let i = 0; i < Math.max(0, ...curvas.map((c) => c.length)); i++) {
+    const llegaron = curvas.filter((c) => c.length > i);
+    acumulado += promedio(llegaron.map((c) => c[i] - (c[i - 1] || 0)));
+    r.push({ turno: i + 1, acumulado, partidas: llegaron.length });
+  }
+  return r;
 }

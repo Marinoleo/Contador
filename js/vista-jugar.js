@@ -1,10 +1,8 @@
 // Preparar la mesa y cerrar la partida.
 import { h, FORMAS } from './util.js';
 import { almacen, sync, nav, nombres, campo, segmentos, selectorJugador, selectorMazo, editarJugador, editarMazo, avisar, COLOR_ASIENTO } from './ui.js';
-import { crearPartida, calcularEstado, construirRegistro, vivos } from './juego.js';
+import { crearPartida, calcularEstado, construirRegistro, construirDetalle, transcurrido, turnosConfiables, vivos } from './juego.js';
 import { DISPOSICION } from './vista-partida.js';
-
-const asientoVacio = () => ({ jugadorId: '', mazoId: '', partner: false });
 
 const conDosComandantes = (mazoId) => !!almacen.datos().mazos.find((m) => m.id === mazoId)?.comandante2;
 
@@ -27,9 +25,21 @@ export function vistaJugar(raiz) {
   const datos = almacen.datos();
   const previa = almacen.mesa();
   const activo = (id, k) => (datos[k].some((x) => x.id === id && !x.archivado) ? id : '');
+  // Los primeros de cada lista (el mismo orden que se ve en Jugadores), salteando los ya elegidos.
+  const enLista = (k) => datos[k].filter((x) => !x.archivado).sort((a, b) => a.nombre.localeCompare(b.nombre)).map((x) => x.id);
+  const listas = { jugadorId: enLista('jugadores'), mazoId: enLista('mazos') };
+  function agregarAsiento(lista) {
+    const libre = (k) => listas[k].find((id) => !lista.some((a) => a[k] === id)) || '';
+    const mazoId = libre('mazoId');
+    lista.push({ jugadorId: libre('jugadorId'), mazoId, partner: !!mazoId && conDosComandantes(mazoId) });
+  }
+  const asientosPara = (n, base = []) => {
+    const lista = base.slice(0, n);
+    while (lista.length < n) agregarAsiento(lista);
+    return lista;
+  };
   let vida = previa?.vida || 40;
-  let asientos = (previa?.asientos || [0, 0, 0, 0].map(asientoVacio))
-    .map((a) => ({ jugadorId: activo(a.jugadorId, 'jugadores'), mazoId: activo(a.mazoId, 'mazos'), partner: a.partner }));
+  let asientos = asientosPara(4);
 
   function dibujar() {
     const n = nombres();
@@ -38,9 +48,13 @@ export function vistaJugar(raiz) {
       h('h1', {}, 'Nueva partida'),
       h('h2', {}, 'Jugadores'),
       segmentos('Cantidad de jugadores', [2, 3, 4, 5, 6].map((x) => [x, String(x)]), asientos.length, (x) => {
-        asientos = Array.from({ length: x }, (_, i) => asientos[i] || asientoVacio());
+        asientos = asientosPara(x, asientos);
         dibujar();
       }),
+      previa?.asientos.some((a) => a.jugadorId) && h('button', { onclick: () => {
+        asientos = previa.asientos.map((a) => ({ jugadorId: activo(a.jugadorId, 'jugadores'), mazoId: activo(a.mazoId, 'mazos'), partner: a.partner }));
+        dibujar();
+      } }, 'Usar la mesa de la última partida'),
       h('div', { class: 'croquis' },
         h('div', { class: 'telefono', 'aria-hidden': 'true', estilo: { 'grid-template-rows': disp.filas.replace('52px', '6px') } }, asientos.map((_, i) =>
           h('i', { estilo: { 'grid-row': disp.asientos[i][0], 'grid-column': disp.asientos[i][1], background: COLOR_ASIENTO[i] } }, i + 1))),
@@ -62,9 +76,11 @@ export function vistaTerminar(raiz) {
   const partida = almacen.partida();
   const e = calcularEstado(partida);
   const quedan = vivos(e);
+  const fin = Date.now(); // el último turno termina al abrir esta pantalla
+  const confiable = turnosConfiables(partida);
   const f = {
     ganador: quedan.length === 1 ? quedan[0] : undefined, // undefined: sin elegir; null: empate
-    forma: '', nota: '', turnos: e.turno, minutos: Math.max(1, Math.round((Date.now() - partida.inicio) / 60000)),
+    forma: '', nota: '', turnos: e.turno, minutos: Math.max(1, Math.round(transcurrido(partida, partida.inicio, fin) / 60000)), detalle: confiable,
     empieza: e.sorteado ? e.empieza : undefined, resto: null,
   };
   // Con una sola causa para todas las eliminaciones, proponerla.
@@ -93,6 +109,8 @@ export function vistaTerminar(raiz) {
       h('div', { class: 'par' }, campo('Turnos', num('turnos', 500)), campo('Duración (minutos)', num('minutos', 6000))),
       campo('¿Quién empezó?', h('select', { id: 'empezo', value: f.empieza === undefined ? '' : String(f.empieza), onchange: (ev) => { f.empieza = ev.target.value === '' ? undefined : Number(ev.target.value); } },
         h('option', { value: '' }, 'Elegí…'), partida.asientos.map((_, i) => h('option', { value: String(i) }, nombre(i))))),
+      h('label', { class: 'casilla' }, h('input', { type: 'checkbox', id: 'detalle', checked: f.detalle, onchange: (ev) => { f.detalle = ev.target.checked; } }), 'Guardar tiempos y daño por turno'),
+      !confiable && h('p', { class: 'nota' }, 'Viene sin marcar porque casi no se pasaron turnos en la app: no se puede saber de quién fue cada turno ni el daño. La partida cuenta igual para lo demás.'),
       campo('Nota (opcional)', h('textarea', { rows: 2, maxlength: 500, value: f.nota, oninput: (ev) => { f.nota = ev.target.value; } })),
       h('h2', {}, 'Quién jugó en cada lugar'),
       partida.asientos.map((_, i) => filaAsiento(partida.asientos, i, () => { almacen.guardarPartidaActual(partida); dibujar(); })),
@@ -110,7 +128,7 @@ export function vistaTerminar(raiz) {
       almacen.guardarPartida(construirRegistro(partida, {
         ganador: f.ganador, forma: f.forma, nota: f.nota, turnos: f.turnos, duracionSeg: f.minutos * 60, empieza: f.empieza,
         restoPorGanador: f.resto ?? !['concesion', 'otro'].includes(f.forma),
-      }));
+      }), f.detalle ? construirDetalle(partida, fin) : null);
     } catch {
       return avisar('No se pudo guardar: el teléfono no tiene espacio. La partida sigue abierta.');
     }

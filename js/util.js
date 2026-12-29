@@ -16,6 +16,13 @@ export function h(etiqueta, props, ...hijos) {
   return el;
 }
 
+export function svg(etiqueta, props, ...hijos) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', etiqueta);
+  for (const [k, v] of Object.entries(props || {})) if (k.startsWith('on')) el.addEventListener(k.slice(2), v); else el.setAttribute(k, v);
+  agregar(el, hijos);
+  return el;
+}
+
 function agregar(el, hijos) {
   for (const x of hijos) {
     if (x == null || x === false) continue;
@@ -44,6 +51,15 @@ export function duracionTexto(seg) {
   if (min < 60) return `${min} min`;
   return `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, '0')} min`;
 }
+
+// Duración corta: «45 s», «2 min 05 s».
+export function segundosTexto(seg) {
+  const s = Math.round(seg || 0);
+  if (s < 60) return `${s} s`;
+  return s < 3600 ? `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s` : duracionTexto(s);
+}
+
+export const decimal = (x) => x.toLocaleString('es-AR', { maximumFractionDigits: 1 });
 
 export function fechaTexto(iso) {
   const d = new Date(iso);
